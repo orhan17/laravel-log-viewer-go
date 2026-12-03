@@ -125,6 +125,10 @@ The page calls a JSON API under the page's path, with the PHP package's routes, 
 
 The frontend in `public/` is the compiled interface of [opcodesio/log-viewer](https://github.com/opcodesio/log-viewer) v3.24.2 by arukompas, under the MIT license in [public/LICENSE.md](public/LICENSE.md).
 
+## Contributing
+
+Contributions are welcome, from bug reports to the features of the Laravel package that aren't ported yet. If you use the package and miss something, open an issue or send a pull request. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to run the checks.
+
 ## License
 
 MIT. See [LICENSE.md](LICENSE.md).
