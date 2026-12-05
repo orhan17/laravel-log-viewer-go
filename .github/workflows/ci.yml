@@ -45,6 +45,20 @@ jobs:
       - name: Tests with the race detector
         run: go test -race -count=1 ./...
 
+  windows:
+    name: Tests on Windows
+    runs-on: windows-latest
+    steps:
+      # Keep the files byte for byte as they are in the repository.
+      - name: No line ending conversion
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: Tests
+        run: go test -count=1 ./...
+
   minimum:
     name: Minimum Go (go.mod)
     runs-on: ubuntu-latest

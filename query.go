@@ -2,6 +2,7 @@ package logviewer
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math"
 	"net/url"
@@ -43,8 +44,10 @@ const logIndexPrefix = "log-index:"
 // run finds the entries of files that the query matches, in the files'
 // order, newest first when desc is set. A query is a regular expression that
 // ignores case, matched against an entry's whole text. RE2 has no
-// backtracking, so a query can't make a search take exponential time.
-func (v *LogViewer) run(files []*File, s search) (*searched, error) {
+// backtracking, so a query can't make a search take exponential time, but a
+// search still reads every entry of the files. It stops when ctx is done,
+// such as when the request is canceled.
+func (v *LogViewer) run(ctx context.Context, files []*File, s search) (*searched, error) {
 	var (
 		re       *regexp.Regexp
 		logIndex = -1
@@ -65,7 +68,7 @@ func (v *LogViewer) run(files []*File, s search) (*searched, error) {
 
 	result := &searched{files: files, counts: map[string]int{}}
 	for i, file := range files {
-		ix, err := v.index(file.Path)
+		ix, err := v.index(ctx, file.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -73,7 +76,7 @@ func (v *LogViewer) run(files []*File, s search) (*searched, error) {
 
 		var found []ref
 		keep := func(entry int) {
-			level := ix.entries[entry].level
+			level := ix.entries[entry].levelName()
 			result.counts[level]++
 			if !slices.Contains(s.excludeLevels, level) {
 				found = append(found, ref{int32(i), int32(entry)})
@@ -85,7 +88,7 @@ func (v *LogViewer) run(files []*File, s search) (*searched, error) {
 				keep(logIndex)
 			}
 		case re != nil:
-			if err := matching(file, ix, re, keep); err != nil {
+			if err := matching(ctx, file, ix, re, keep); err != nil {
 				return nil, err
 			}
 		default:
@@ -102,8 +105,9 @@ func (v *LogViewer) run(files []*File, s search) (*searched, error) {
 	return result, nil
 }
 
-// matching calls keep with each entry of the file whose text re matches.
-func matching(file *File, ix *fileIndex, re *regexp.Regexp, keep func(entry int)) error {
+// matching calls keep with each entry of the file whose text re matches. It
+// stops when ctx is done.
+func matching(ctx context.Context, file *File, ix *fileIndex, re *regexp.Regexp, keep func(entry int)) error {
 	f, err := os.Open(file.Path)
 	if err != nil {
 		return err
@@ -112,11 +116,16 @@ func matching(file *File, ix *fileIndex, re *regexp.Regexp, keep func(entry int)
 
 	er := newEntryReader(f, ix.size)
 	for entry, m := range ix.entries {
-		text, err := er.read(m, 0)
+		if entry%checkEvery == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		matched, err := er.match(ctx, m.pos, ix.length(entry), re)
 		if err != nil {
 			return err
 		}
-		if re.MatchString(text) {
+		if matched {
 			keep(entry)
 		}
 	}

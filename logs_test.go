@@ -84,7 +84,7 @@ func TestLaravelLogsOfPHPApplications(t *testing.T) {
 	a := newApp(t, map[string]string{"laravel.log": laravelLog})
 	got := a.logs(t, "direction=asc&file="+a.id(t, "laravel.log"))
 
-	if want := []string{"Order shipped", "Division by zero", "Plain notice", `Context and extra {"user":{"id":1}}`}; !slices.Equal(messages(got.Logs), want) {
+	if want := []string{"Order shipped", "Division by zero", "Plain notice", "Context and extra"}; !slices.Equal(messages(got.Logs), want) {
 		t.Fatalf("messages %q", messages(got.Logs))
 	}
 	if got.File.Type.Value != "laravel" || got.File.Type.Name != "Laravel" {
@@ -108,9 +108,9 @@ func TestLaravelLogsOfPHPApplications(t *testing.T) {
 	if notice.Extra["environment"] != "local" || notice.LevelClass != "notice" || fmt.Sprint(notice.Context) != "[]" {
 		t.Errorf("notice %v %q %v", notice.Extra, notice.LevelClass, notice.Context)
 	}
-	// Extra values after the context stay in the message.
-	if critical.Message != `Context and extra {"user":{"id":1}}` || fmt.Sprint(critical.Context) != "map[ip:10.0.0.1]" {
-		t.Errorf("critical %q %v", critical.Message, critical.Context)
+	// Monolog's extra values follow the context.
+	if critical.Message != "Context and extra" || fmt.Sprint(critical.Context) != "map[user:map[id:1]]" || fmt.Sprint(critical.Extra) != "map[environment:production ip:10.0.0.1]" {
+		t.Errorf("critical %q %v %v", critical.Message, critical.Context, critical.Extra)
 	}
 	if *critical.Datetime != "2026-12-01 08:30:00" || critical.LevelClass != "danger" {
 		t.Errorf("datetime %q", *critical.Datetime)

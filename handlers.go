@@ -116,7 +116,7 @@ func (v *LogViewer) canDelete(r *web.Request, file *File) bool {
 func (v *LogViewer) timestamps(file *File) (int64, int64) {
 	ix := v.indexes.cached(file.Path)
 	if ix != nil && ix.size == file.Size && ix.mod.Equal(file.ModTime) && len(ix.entries) > 0 {
-		first, last := ix.entries[0].time, ix.entries[len(ix.entries)-1].time
+		first, last := ix.entries[0].at(), ix.entries[len(ix.entries)-1].at()
 		if !first.IsZero() && !last.IsZero() {
 			return first.Unix(), last.Unix()
 		}
@@ -136,7 +136,7 @@ func (v *LogViewer) fileResource(r *web.Request, file *File) (fileResource, erro
 		Type:                file.Type,
 		Identifier:          file.Identifier,
 		SubFolder:           file.Folder,
-		SubFolderIdentifier: shortHash(path.Join(v.cfg.Directory, file.Folder)),
+		SubFolderIdentifier: v.folderIdentifier(file.Folder),
 		Path:                file.Path,
 		Name:                file.Name,
 		Size:                file.Size,
@@ -193,7 +193,7 @@ func (v *LogViewer) folders(r *web.Request) *web.Response {
 		}
 		resource := folderResource{
 			Identifier:        f.identifier,
-			Path:              path.Join(v.cfg.Directory, f.path),
+			Path:              v.folderPath(f.path),
 			CleanPath:         v.cfg.RootFolderPrefix,
 			IsRoot:            f.path == "",
 			EarliestTimestamp: -1,
@@ -527,7 +527,7 @@ func (v *LogViewer) logs(r *web.Request) *web.Response {
 	}
 
 	if targets != nil {
-		found, err := v.run(targets, search{query: query.Get("query"), desc: direction(r) == "desc", excludeLevels: excludeLevels})
+		found, err := v.run(r.Context(), targets, search{query: query.Get("query"), desc: direction(r) == "desc", excludeLevels: excludeLevels})
 		if err != nil {
 			answer["error"] = err.Error()
 			answer["expandAutomatically"] = false
@@ -574,8 +574,8 @@ func (v *LogViewer) entries(r *web.Request, found *searched, refs []ref, without
 			}
 			open[ref.file] = f
 		}
-		m := ix.entries[ref.entry]
-		text, err := readAt(f, m, v.cfg.MaxEntrySize)
+		m, length := ix.entries[ref.entry], ix.length(int(ref.entry))
+		text, err := readAt(f, m.pos, length, v.cfg.MaxEntrySize)
 		if err != nil {
 			return nil, err
 		}
@@ -585,9 +585,9 @@ func (v *LogViewer) entries(r *web.Request, found *searched, refs []ref, without
 			Index:          int(ref.entry),
 			FileIdentifier: file.Identifier,
 			FilePosition:   m.pos,
-			Level:          m.level,
-			LevelName:      levelName(m.level),
-			LevelClass:     levelClass(m.level),
+			Level:          m.levelName(),
+			LevelName:      levelName(m.levelName()),
+			LevelClass:     levelClass(m.levelName()),
 			Message:        d.message,
 			Context:        []any{},
 			Extra:          map[string]any{},
@@ -596,12 +596,12 @@ func (v *LogViewer) entries(r *web.Request, found *searched, refs []ref, without
 			resource.Context = d.context
 		}
 		maps.Copy(resource.Extra, d.extra)
-		if m.length > int64(v.cfg.MaxEntrySize) {
+		if length > int64(v.cfg.MaxEntrySize) {
 			resource.Extra["log_text_incomplete"] = true
-			resource.Extra["log_size_formatted"] = bytesForHumans(m.length)
+			resource.Extra["log_size_formatted"] = bytesForHumans(length)
 		}
-		if !m.time.IsZero() {
-			at := m.time.In(v.cfg.Timezone)
+		if at := m.at(); !at.IsZero() {
+			at = at.In(v.cfg.Timezone)
 			datetime, clock := at.Format(v.cfg.DatetimeFormat), at.Format(time.TimeOnly)
 			resource.Datetime, resource.Time = &datetime, &clock
 		}

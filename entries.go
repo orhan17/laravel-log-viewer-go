@@ -224,17 +224,20 @@ func headerMeta(f format, line []byte, loc *time.Location) (string, time.Time) {
 	return "", time.Time{}
 }
 
+// timeLayouts are the times the logs write: with a T or a space, with or
+// without a fraction of a second (which Go reads after the seconds of any
+// layout), and with Z, an offset with or without a colon, or no zone.
 var timeLayouts = []string{
-	time.RFC3339Nano,
-	"2006-01-02T15:04:05.999999999-0700",
-	"2006-01-02 15:04:05.999999999-07:00",
-	"2006-01-02 15:04:05",
+	"2006-01-02T15:04:05Z07:00",
+	"2006-01-02T15:04:05Z0700",
+	"2006-01-02 15:04:05Z07:00",
+	"2006-01-02 15:04:05Z0700",
 	"2006-01-02T15:04:05",
-	"2006-01-02 15:04:05.999999999",
-	"2006-01-02T15:04:05.999999999",
+	"2006-01-02 15:04:05",
 }
 
-// parseTime parses an entry's time. A time without a zone is in loc.
+// parseTime parses an entry's time. A time without a zone is in loc, which
+// is Config.SourceTimezone.
 func parseTime(s string, loc *time.Location) time.Time {
 	if s == "" {
 		return time.Time{}
@@ -293,50 +296,125 @@ func decode(f format, text string) decoded {
 		if m == nil {
 			return decoded{message: text}
 		}
-		message, context := splitLaravel(text[len(m[0]):])
+		message, context, extra := splitLaravel(text[len(m[0]):])
+		if extra == nil {
+			extra = map[string]any{}
+		}
+		extra["environment"] = m[2]
 
-		return decoded{message: message, context: context, extra: map[string]any{"environment": m[2]}}
+		return decoded{message: message, context: context, extra: extra}
 	}
 
 	return decoded{message: text}
 }
 
 // splitLaravel splits the rest of a laravel.log entry after its level into
-// the message and the context that Monolog wrote after it as JSON. An
-// exception's context isn't valid JSON, since its stack trace spans lines,
-// so it comes back as the exception's text.
-func splitLaravel(rest string) (string, map[string]any) {
+// the message and what Monolog wrote after it as JSON: the context, then the
+// extra values of processors, each as an object or as [] when empty. When
+// there is only one, it is the context. An exception's context isn't valid
+// JSON, since Laravel writes its stack trace's lines as they are, so the raw
+// line breaks in it are escaped before it is read, as the PHP package does.
+func splitLaravel(rest string) (message string, context, extra map[string]any) {
 	s := strings.TrimRight(rest, " \r\n")
-	s = strings.TrimSuffix(s, " []")
 
-	for i := 0; ; {
-		at := strings.Index(s[i:], " {")
-		if at < 0 {
+	var found []map[string]any
+	for len(found) < 2 {
+		at, value, ok := trailingJSON(s)
+		if !ok {
 			break
 		}
-		i += at
-		if candidate := s[i+1:]; strings.HasSuffix(candidate, "}") && json.Valid([]byte(candidate)) {
-			var context map[string]any
-			d := json.NewDecoder(strings.NewReader(candidate))
-			d.UseNumber()
-			if d.Decode(&context) == nil {
-				return strings.TrimSpace(s[:i]), context
-			}
-		}
-		i++
+		found = append(found, value)
+		s = strings.TrimRight(s[:at], " ")
+	}
+	switch len(found) {
+	case 2:
+		return strings.TrimSpace(s), found[1], found[0]
+	case 1:
+		return strings.TrimSpace(s), found[0], nil
 	}
 
+	// A context cut short, such as by MaxEntrySize.
 	const exception = ` {"exception":"`
 	if i := strings.Index(s, exception); i >= 0 {
 		// Monolog escaped the text as a JSON string, apart from its newlines.
 		trace := jsonEscapes.Replace(strings.TrimSuffix(s[i+len(exception):], `"}`))
 
-		return strings.TrimSpace(s[:i]), map[string]any{"exception": trace}
+		return strings.TrimSpace(s[:i]), map[string]any{"exception": trace}, nil
 	}
 
-	message, _, _ := strings.Cut(s, "\n")
+	message, _, _ = strings.Cut(s, "\n")
 
-	return strings.TrimSpace(message), nil
+	return strings.TrimSpace(message), nil, nil
+}
+
+// maxJSONTries is how many starts of the JSON object at a text's end
+// trailingJSON tries, which keeps it linear in the text's length.
+const maxJSONTries = 64
+
+// trailingJSON finds the JSON object, or the empty array, that s ends with
+// after a space or at its start. It returns where it starts and its value,
+// which is nil for [].
+func trailingJSON(s string) (int, map[string]any, bool) {
+	if s == "[]" || strings.HasSuffix(s, " []") || strings.HasSuffix(s, "\n[]") {
+		return len(s) - 2, nil, true
+	}
+	if !strings.HasSuffix(s, "}") {
+		return 0, nil, false
+	}
+	// The object's start is a { after a space, tried from the last one back,
+	// whose braces, outside the object's strings, close at the end.
+	end := len(s)
+	for tries := 0; tries < maxJSONTries; tries++ {
+		at := strings.LastIndex(s[:end], "{")
+		if at < 0 {
+			break
+		}
+		end = at
+		if at > 0 && s[at-1] != ' ' && s[at-1] != '\n' {
+			tries--
+
+			continue
+		}
+		if closing(s[at:]) != len(s)-at {
+			continue
+		}
+		var value map[string]any
+		d := json.NewDecoder(strings.NewReader(rawLineBreaks.Replace(s[at:])))
+		d.UseNumber()
+		if d.Decode(&value) == nil {
+			return at, value, true
+		}
+	}
+
+	return 0, nil, false
+}
+
+// rawLineBreaks escapes the line breaks that Laravel leaves in JSON strings.
+var rawLineBreaks = strings.NewReplacer("\r", `\r`, "\n", `\n`, "\t", `\t`)
+
+// closing returns the length of the JSON object that s starts with, by its
+// braces outside its strings, or -1 if it doesn't close.
+func closing(s string) int {
+	depth := 0
+	inString := false
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case inString && c == '\\':
+			i++
+		case c == '"':
+			inString = !inString
+		case inString:
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+
+	return -1
 }
 
 var jsonEscapes = strings.NewReplacer(`\\`, `\`, `\/`, `/`, `\"`, `"`)

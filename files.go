@@ -55,6 +55,18 @@ type folder struct {
 	files      []*File
 }
 
+// folderPath returns the absolute path of a folder, given relative to
+// Config.Directory with slashes, as File.Folder is.
+func (v *LogViewer) folderPath(folder string) string {
+	return filepath.Join(v.cfg.Directory, filepath.FromSlash(folder))
+}
+
+// folderIdentifier names a folder in the API. Both a folder and the files in
+// it name it with this, so they match on every system.
+func (v *LogViewer) folderIdentifier(folder string) string {
+	return shortHash(v.folderPath(folder))
+}
+
 // shortHash returns the first 8 hex digits of the SHA-256 of s.
 func shortHash(s string) string {
 	sum := sha256.Sum256([]byte(s))
@@ -63,14 +75,25 @@ func shortHash(s string) string {
 }
 
 // listFiles finds the log files under Config.Directory that Include names
-// and Exclude doesn't. It doesn't follow symbolic links to folders, so a link
-// can't lead the page outside the directory.
+// and Exclude doesn't. Config.Directory may itself be a symbolic link, such
+// as to a mounted volume, but links under it aren't followed, so a link
+// can't lead the page outside the directory. It forgets the indexes of the
+// files it doesn't list.
 func (v *LogViewer) listFiles() ([]*File, error) {
-	root := v.cfg.Directory
+	root, err := filepath.EvalSymlinks(v.cfg.Directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		v.indexes.prune(nil)
+
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("logviewer: listing %s: %w", v.cfg.Directory, err)
+	}
 	var files []*File
-	err := filepath.WalkDir(root, func(full string, entry fs.DirEntry, err error) error {
+	listed := map[string]bool{}
+	err = filepath.WalkDir(root, func(found string, entry fs.DirEntry, err error) error {
 		if err != nil {
-			if full == root && errors.Is(err, fs.ErrNotExist) {
+			if found == root && errors.Is(err, fs.ErrNotExist) {
 				return fs.SkipAll
 			}
 
@@ -79,10 +102,12 @@ func (v *LogViewer) listFiles() ([]*File, error) {
 		if !entry.Type().IsRegular() {
 			return nil
 		}
-		rel, err := filepath.Rel(root, full)
+		rel, err := filepath.Rel(root, found)
 		if err != nil {
 			return err
 		}
+		// Paths are under Config.Directory as it is set, not as resolved.
+		full := filepath.Join(v.cfg.Directory, rel)
 		rel = filepath.ToSlash(rel)
 		if !matchesAny(v.cfg.Include, rel) || matchesAny(v.cfg.Exclude, rel) {
 			return nil
@@ -91,7 +116,7 @@ func (v *LogViewer) listFiles() ([]*File, error) {
 		if err != nil {
 			return nil // removed while listing
 		}
-		fileType, err := detect(full)
+		fileType, err := detect(found)
 		if err != nil {
 			return nil
 		}
@@ -111,12 +136,14 @@ func (v *LogViewer) listFiles() ([]*File, error) {
 			Size:       info.Size(),
 			ModTime:    info.ModTime(),
 		})
+		listed[full] = true
 
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("logviewer: listing %s: %w", root, err)
+		return nil, fmt.Errorf("logviewer: listing %s: %w", v.cfg.Directory, err)
 	}
+	v.indexes.prune(listed)
 
 	return files, nil
 }
@@ -144,7 +171,7 @@ func (v *LogViewer) group(files []*File) []*folder {
 	for _, file := range files {
 		f := byPath[file.Folder]
 		if f == nil {
-			f = &folder{identifier: shortHash(filepath.Join(v.cfg.Directory, file.Folder)), path: file.Folder}
+			f = &folder{identifier: v.folderIdentifier(file.Folder), path: file.Folder}
 			byPath[file.Folder] = f
 			folders = append(folders, f)
 		}
