@@ -158,6 +158,10 @@ func (markAdmins) Handle(r *web.Request, next web.Next) *web.Response {
 
 type admin struct{ Name string }
 
+func (a admin) AuthIdentifier() string    { return a.Name }
+func (a admin) AuthPassword() string      { return "" }
+func (a admin) AuthRememberToken() string { return "" }
+
 func TestAuthorizeRunsAfterTheMiddleware(t *testing.T) {
 	a := newAppWith(t, nil, map[string]string{"APP_ENV": "production"}, func(cfg *logviewer.Config) {
 		cfg.Middleware = []web.Middleware{markAdmins{}}
